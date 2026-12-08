@@ -1,7 +1,6 @@
 import socket
 import threading
-import hashlib
-import base64
+import json
 
 from sender import *
 from decoder import *
@@ -10,26 +9,45 @@ from handshake import *
 HOST = "0.0.0.0"
 PORT = 8765
 
-clients = set()
+clients: dict[str, socket.socket] = {}
 clients_lock = threading.Lock()
 
+game_server_conn = None
+game_server_addr = None
 
-def broadcast(sender, message):
+
+def broadcast(sender, target_addrs, message):
     with clients_lock:
-        targets = list(clients)
-    for client in targets:
-        if client is sender:
-            continue
+        targets = [
+            clients[addr]
+            for addr in target_addrs
+            if addr in clients and clients[addr] != sender
+        ]
+
+    for target in targets:
         try:
-            send_frame(client, message)
+            send_frame(target, message)
         except OSError:
-            remove_client(client)
+            remove_client(target)
             print("OSERROR!")
 
 
 def remove_client(conn):
+    global game_server_conn, game_server_addr
+
     with clients_lock:
-        clients.discard(conn)
+        remove_addrs = [
+            addr for addr, client in clients.items()
+            if client == conn
+        ]
+
+        for addr in remove_addrs:
+            del clients[addr]
+
+            if addr == game_server_addr:
+                game_server_conn = None
+                game_server_addr = None
+
     try:
         conn.close()
     except OSError:
@@ -37,12 +55,17 @@ def remove_client(conn):
 
 
 def handle_client(conn, addr):
+    global game_server_conn, game_server_addr
+
     try:
         if not handshake(conn):
             return
+
         with clients_lock:
-            clients.add(conn)
+            clients[addr] = conn
+
         print(f"WebSocket connected: {addr}")
+
         while True:
             fin, opcode, payload = recv_frame(conn)
 
@@ -55,10 +78,44 @@ def handle_client(conn, addr):
 
             elif opcode == 0x1:  # Text
                 message = payload.decode("utf-8")
-                print(f"from {addr}: {message}")
-                broadcast(conn, message)
-    except (ConnectionError, OSError, UnicodeDecodeError):
-        pass
+                print(f"Received from {addr}: {message}")
+
+                if message == "!Register Server":
+                    with clients_lock:
+                        game_server_conn = conn
+                        game_server_addr = addr
+
+                    print(f"Game server registered: {addr}")
+
+                elif conn == game_server_conn:  # server to clients
+                    parsed_msg: dict = json.loads(message)
+                    broadcast(
+                        conn,
+                        parsed_msg["to"],
+                        json.dumps(parsed_msg["message"])
+                    )
+
+                else:  # client to server
+                    if game_server_addr is not None:
+                        json_msg = json.dumps(
+                            {
+                                "message": json.loads(message),
+                                "from": addr
+                            },
+                            ensure_ascii=False
+                        )
+
+                        broadcast(
+                            conn,
+                            [game_server_addr],
+                            json_msg
+                        )
+                    else:
+                        print("Game server is not registered!")
+
+    except (ConnectionError, OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError) as e:
+        print(f"Client error {addr}: {e}")
+
     finally:
         remove_client(conn)
         print(f"Disconnected: {addr}")
@@ -80,7 +137,7 @@ print(f"WebSocket Server listening on port {PORT}")
 
 while True:
     conn, addr = server.accept()
-
+    addr = f"{addr[0]}:{addr[1]}"
     threading.Thread(
         target=handle_client,
         args=(conn, addr),
