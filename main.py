@@ -2,9 +2,9 @@ import socket
 import threading
 import json
 
-from sender import *
-from decoder import *
-from handshake import *
+from src.sender import *
+from src.decoder import *
+from src.handshake import *
 
 HOST = "0.0.0.0"
 PORT = 8765
