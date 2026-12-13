@@ -104,12 +104,7 @@ def handle_client(conn, addr):
                             },
                             ensure_ascii=False
                         )
-
-                        broadcast(
-                            conn,
-                            [game_server_addr],
-                            json_msg
-                        )
+                        send_frame(game_server_conn, json_msg)
                     else:
                         print("Game server is not registered!")
 
@@ -117,6 +112,14 @@ def handle_client(conn, addr):
         print(f"Client error {addr}: {e}")
 
     finally:
+        json_msg = json.dumps(
+            {
+                "message": {"event": "disconnect"},
+                "from": addr
+            },
+            ensure_ascii=False
+        )
+        send_frame(game_server_conn, json_msg)
         remove_client(conn)
         print(f"Disconnected: {addr}")
 
